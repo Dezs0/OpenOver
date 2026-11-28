@@ -15,10 +15,22 @@ OPENOVER_PREFIX="${OPENOVER_PREFIX:-$OPENOVER_HOME/prefixes/cs2}"
 OPENOVER_CACHE="${OPENOVER_CACHE:-$HOME/Library/Caches/OpenOver}"
 OPENOVER_LOGS="${OPENOVER_LOGS:-$HOME/Library/Logs/OpenOver}"
 
-# Builds de Wine para macOS mantenidas por la comunidad (Gcenx). Se puede apuntar a otra.
-WINE_RELEASES_API="${WINE_RELEASES_API:-https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest}"
-# Patrón del archivo a descargar dentro de la release (staging trae parches útiles para juegos).
-WINE_ASSET_PATTERN="${WINE_ASSET_PATTERN:-wine-staging-.*-osx64\.tar\.xz}"
+# Qué Wine usar:
+#   cx      = Wine de código abierto de CrossOver, compilada por nuestro workflow (recomendada:
+#             es la única que dibuja bien la ventana de Steam y la que necesita DXMT).
+#   staging = wine-staging de Gcenx (la ventana de Steam sale negra en macOS).
+OPENOVER_WINE="${OPENOVER_WINE:-cx}"
+case "$OPENOVER_WINE" in
+  cx)
+    _api="https://api.github.com/repos/Dezs0/openover/releases"
+    _pat='openover-wine-cx-.*-osx64\.tar\.xz' ;;
+  staging)
+    _api="https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest"
+    _pat='wine-staging-.*-osx64\.tar\.xz' ;;
+  *) echo "OPENOVER_WINE no válido: '$OPENOVER_WINE' (usa cx o staging)" >&2; exit 1 ;;
+esac
+WINE_RELEASES_API="${WINE_RELEASES_API:-$_api}"
+WINE_ASSET_PATTERN="${WINE_ASSET_PATTERN:-$_pat}"
 
 STEAM_SETUP_URL="https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe"
 CS2_APPID=730
@@ -44,6 +56,7 @@ wine_bin() {
   local candidate
   for candidate in \
     "$OPENOVER_WINE_DIR"/*.app/Contents/Resources/wine/bin/wine \
+    "$OPENOVER_WINE_DIR"/*.app/Contents/Resources/wine/bin/wine64 \
     "$OPENOVER_WINE_DIR"/*/bin/wine \
     "$OPENOVER_WINE_DIR"/bin/wine; do
     if [[ -x "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
@@ -57,6 +70,22 @@ wine_env() {
   export WINEESYNC="${WINEESYNC:-1}"        # sincronización rápida (si la build la soporta)
   export WINEMSYNC="${WINEMSYNC:-1}"        # sincronización con primitivas de Mach (macOS)
   export MTL_HUD_ENABLED="${MTL_HUD_ENABLED:-0}"  # 1 = muestra el HUD de Metal con FPS
+  # Librerías empaquetadas con nuestra Wine de CrossOver (freetype, gnutls, MoltenVK...).
+  local deps
+  deps="$(dirname "$(wine_bin)")/../lib/deps"
+  [[ -d "$deps" ]] && export DYLD_FALLBACK_LIBRARY_PATH="$deps:${DYLD_FALLBACK_LIBRARY_PATH:-/usr/lib}"
+  return 0
+}
+
+github_curl() {
+  # Si el repositorio es privado, la API de GitHub necesita un token.
+  local token="${GITHUB_TOKEN:-}"
+  [[ -z "$token" ]] && command -v gh >/dev/null && token="$(gh auth token 2>/dev/null || true)"
+  if [[ -n "$token" && "$1" == https://api.github.com/* ]]; then
+    curl -H "Authorization: Bearer $token" "$@"
+  else
+    curl "$@"
+  fi
 }
 
 run_wine() {
@@ -115,11 +144,11 @@ cmd_install_wine() {
 
   info "Buscando la última build de Wine para macOS"
   local url
-  url=$(curl -fsSL "$WINE_RELEASES_API" \
+  url=$(github_curl -fsSL "$WINE_RELEASES_API" \
         | grep -Eo '"browser_download_url": *"[^"]+"' \
         | grep -Eo 'https://[^"]+' \
         | grep -E "$WINE_ASSET_PATTERN" | head -n1) || true
-  [[ -n "${url:-}" ]] || die "No encontré un archivo que coincida con '$WINE_ASSET_PATTERN' en $WINE_RELEASES_API"
+  [[ -n "${url:-}" ]] || die "No encontré un archivo que coincida con '$WINE_ASSET_PATTERN' en $WINE_RELEASES_API. Si es la Wine de CrossOver, quizá falta compilarla en GitHub Actions; mientras tanto usa OPENOVER_WINE=staging"
 
   local file="$OPENOVER_CACHE/$(basename "$url")"
   if [[ ! -f "$file" ]]; then
@@ -176,7 +205,8 @@ renderer_args() {
 cmd_steam() {
   [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
   info "Abriendo Steam (inicia sesión y descarga CS2 desde la biblioteca)"
-  run_wine "$(steam_exe)" -cef-disable-gpu-compositing "$@" >"$OPENOVER_LOGS/steam.log" 2>&1 &
+  # -cef-disable-gpu evita que el proceso de gráficos de Steam se caiga ("GLES 3.0 > max 2.0").
+  run_wine "$(steam_exe)" -cef-disable-gpu -cef-disable-gpu-compositing -no-cef-sandbox "$@" >"$OPENOVER_LOGS/steam.log" 2>&1 &
   disown
 }
 
@@ -190,6 +220,15 @@ cmd_cs2() {
   run_wine "$(steam_exe)" -applaunch "$CS2_APPID" $args "$@" >"$OPENOVER_LOGS/cs2.log" 2>&1 &
   disown
   ok "Log en $OPENOVER_LOGS/cs2.log"
+}
+
+cmd_kill() {
+  # wineserver no es un programa de Windows: hay que llamarlo directamente, no a través de wine.
+  local wine
+  wine="$(wine_bin)" || die "Wine no está instalado"
+  wine_env
+  "$(dirname "$wine")/wineserver" -k || true
+  ok "Procesos de Wine del prefijo de CS2 cerrados"
 }
 
 cmd_setup() {
@@ -213,10 +252,12 @@ Uso: openover <comando>
   install-steam   Instala Steam dentro del prefijo
   steam           Abre Steam (para iniciar sesión e instalar CS2)
   cs2             Lanza Counter-Strike 2
+  kill            Cierra Steam, CS2 y todos los procesos de Wine del prefijo
   wine <args>     Ejecuta wine con el entorno de OpenOver (para depurar)
 
 Variables útiles:
   OPENOVER_CS2_ARGS   Opciones de lanzamiento de CS2 (por defecto: "$CS2_DEFAULT_ARGS")
+  OPENOVER_WINE       Qué Wine instalar: cx (CrossOver, por defecto) o staging (Gcenx)
   OPENOVER_RENDERER   Ruta gráfica: vulkan (por defecto, vía MoltenVK) o wined3d (para comparar)
   MTL_HUD_ENABLED=1   Muestra el HUD de Metal con FPS y uso de GPU
   WINEMSYNC/WINEESYNC Pon 0 para desactivarlos si dan problemas
@@ -233,6 +274,7 @@ main() {
     install-steam) cmd_install_steam "$@" ;;
     steam)         cmd_steam "$@" ;;
     cs2)           cmd_cs2 "$@" ;;
+    kill)          cmd_kill "$@" ;;
     wine)          run_wine "$@" ;;
     version|--version) echo "$OPENOVER_VERSION" ;;
     help|-h|--help) cmd_help ;;
