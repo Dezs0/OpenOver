@@ -16,7 +16,7 @@
 - [x] Republicar la build oficial de DXMT como release (`.github/workflows/fetch-dxmt.yml`)
 - [x] `openover install-dxmt` / `uninstall-dxmt` y `OPENOVER_RENDERER=dxmt`
 - [ ] Probar DXMT con CS2 en el Mac. Integrar DXMT (DirectX 11 → Metal, código abierto). Requiere una Wine que exponga los símbolos de `winemac.drv` (la Wine de código abierto de CrossOver 24+ sirve; la wine-staging de Gcenx probablemente no)
-- [x] Opción `OPENOVER_METALFX=1` (activa `DXMT_METALFX_SPATIAL_SWAPCHAIN`). Falta medirla:: renderizar a menos resolución y escalar, clave en un MacBook Air
+- [x] Opción `OPENOVER_METALFX=1` (activa `DXMT_METALFX_SPATIAL_SWAPCHAIN`). Falta medirla: renderiza a menos resolución y escalar, clave en un MacBook Air
 - [ ] Soporte opcional para D3DMetal si el usuario instala GPTK de Apple
 - [ ] Alternativa DXVK + MoltenVK
 - [ ] Elegir automáticamente la más rápida
