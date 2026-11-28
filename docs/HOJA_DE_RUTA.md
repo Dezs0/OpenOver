@@ -8,6 +8,7 @@
 - [x] Probado en un MacBook Air M5 (macOS 27.2.1): Wine 11.21 Staging + prefijo + Steam en 53 s, 1,2 GB en disco
 - [x] Gráficos por Vulkan (`-vulkan` → MoltenVK → Metal) por defecto, en vez de wined3d (OpenGL)
 - [x] Diagnóstico: con wine-staging y wine-devel 11.21 la ventana de Steam sale negra (el navegador interno no se dibuja en macOS). Probado con -cef-disable-gpu, -no-cef-sandbox, -cef-in-process-gpu, -cef-single-process, dwrite desactivado, Windows 7 y escritorio virtual. GPTK 3.0-3 de Gcenx es Wine 7.7 y se cae con el Steam actual
+- [ ] Wrapper de `steamwebhelper.exe` que añade `--disable-gpu --single-process` (steam.exe no reenvía esas opciones): `wrapper/` + `openover patch-steam`
 - [ ] Compilar la Wine de código abierto de CrossOver en GitHub Actions (`.github/workflows/build-wine-cx.yml`) y usarla por defecto
 - [ ] Iniciar sesión en Steam, instalar CS2 y medir FPS
 
