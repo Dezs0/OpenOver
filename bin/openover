@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# OpenOver: capa de compatibilidad para correr Counter-Strike 2 (Windows) en macOS con Apple Silicon.
+# Hito 1: herramienta de terminal que instala Wine, prepara un prefijo, instala Steam y lanza CS2.
+#
+# Licencia: LGPL-2.1-only (ver LICENSE).
+
+set -euo pipefail
+
+OPENOVER_VERSION="0.1.0-dev"
+
+# --- Rutas (todas se pueden sobrescribir con variables de entorno) ---------------------------
+OPENOVER_HOME="${OPENOVER_HOME:-$HOME/Library/Application Support/OpenOver}"
+OPENOVER_WINE_DIR="${OPENOVER_WINE_DIR:-$OPENOVER_HOME/wine}"
+OPENOVER_PREFIX="${OPENOVER_PREFIX:-$OPENOVER_HOME/prefixes/cs2}"
+OPENOVER_CACHE="${OPENOVER_CACHE:-$HOME/Library/Caches/OpenOver}"
+OPENOVER_LOGS="${OPENOVER_LOGS:-$HOME/Library/Logs/OpenOver}"
+
+# Builds de Wine para macOS mantenidas por la comunidad (Gcenx). Se puede apuntar a otra.
+WINE_RELEASES_API="${WINE_RELEASES_API:-https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest}"
+# Patrón del archivo a descargar dentro de la release (staging trae parches útiles para juegos).
+WINE_ASSET_PATTERN="${WINE_ASSET_PATTERN:-wine-staging-.*-osx64\.tar\.xz}"
+
+STEAM_SETUP_URL="https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe"
+CS2_APPID=730
+
+# Opciones de lanzamiento por defecto para CS2. Se pueden cambiar con OPENOVER_CS2_ARGS.
+CS2_DEFAULT_ARGS="-fullscreen +fps_max 0"
+
+# --- Utilidades ----------------------------------------------------------------------------
+c_ok=$'\033[32m'; c_warn=$'\033[33m'; c_err=$'\033[31m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
+info() { printf '%s==>%s %s\n' "$c_dim" "$c_off" "$*"; }
+ok()   { printf '%s[ok]%s %s\n' "$c_ok" "$c_off" "$*"; }
+warn() { printf '%s[aviso]%s %s\n' "$c_warn" "$c_off" "$*" >&2; }
+die()  { printf '%s[error]%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
+
+wine_bin() {
+  # Las builds de Gcenx traen el binario en .../Contents/Resources/wine/bin dentro del .app
+  local candidate
+  for candidate in \
+    "$OPENOVER_WINE_DIR"/*.app/Contents/Resources/wine/bin/wine \
+    "$OPENOVER_WINE_DIR"/*/bin/wine \
+    "$OPENOVER_WINE_DIR"/bin/wine; do
+    if [[ -x "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
+wine_env() {
+  export WINEPREFIX="$OPENOVER_PREFIX"
+  export WINEDEBUG="${WINEDEBUG:--all}"     # silencia logs de Wine: mejora el rendimiento
+  export WINEESYNC="${WINEESYNC:-1}"        # sincronización rápida (si la build la soporta)
+  export WINEMSYNC="${WINEMSYNC:-1}"        # sincronización con primitivas de Mach (macOS)
+  export MTL_HUD_ENABLED="${MTL_HUD_ENABLED:-0}"  # 1 = muestra el HUD de Metal con FPS
+}
+
+run_wine() {
+  local wine
+  wine="$(wine_bin)" || die "Wine no está instalado. Ejecuta: openover install-wine"
+  wine_env
+  mkdir -p "$OPENOVER_LOGS"
+  "$wine" "$@"
+}
+
+# --- Comandos ------------------------------------------------------------------------------
+cmd_doctor() {
+  local fail=0
+  info "Revisando el sistema"
+
+  [[ "$(uname -s)" == "Darwin" ]] && ok "macOS $(sw_vers -productVersion 2>/dev/null)" \
+    || { warn "OpenOver está pensado para macOS"; fail=1; }
+
+  if [[ "$(uname -m)" == "arm64" ]]; then
+    ok "Apple Silicon: $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+  else
+    warn "No es Apple Silicon ($(uname -m)); el plan actual está afinado para arm64"
+  fi
+
+  local mem_gb
+  mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+  if (( mem_gb >= 16 )); then ok "Memoria: ${mem_gb} GB"
+  else warn "Memoria: ${mem_gb} GB (CS2 va justo con menos de 16 GB)"; fi
+
+  if /usr/bin/pgrep -q oahd 2>/dev/null || arch -x86_64 /usr/bin/true 2>/dev/null; then
+    ok "Rosetta 2 instalado"
+  else
+    warn "Falta Rosetta 2. Instálalo con: softwareupdate --install-rosetta --agree-to-license"
+    fail=1
+  fi
+
+  local free_gb
+  free_gb=$(df -g / 2>/dev/null | awk 'NR==2 {print $4}')
+  if [[ -n "${free_gb:-}" ]] && (( free_gb >= 45 )); then ok "Espacio libre: ${free_gb} GB"
+  else warn "Espacio libre: ${free_gb:-?} GB (CS2 ocupa unos 40 GB)"; fi
+
+  if wine_bin >/dev/null; then ok "Wine de OpenOver: $(wine_bin)"
+  else warn "Wine de OpenOver aún no instalado (openover install-wine)"; fi
+
+  [[ -d "$OPENOVER_PREFIX/drive_c" ]] && ok "Prefijo de CS2: $OPENOVER_PREFIX" \
+    || warn "Prefijo de CS2 aún no creado (openover create-prefix)"
+
+  [[ -d /Applications/CrossOver.app ]] && info "CrossOver detectado: sirve para comparar rendimiento"
+
+  return "$fail"
+}
+
+cmd_install_wine() {
+  command -v curl >/dev/null || die "Necesito curl"
+  mkdir -p "$OPENOVER_CACHE" "$OPENOVER_WINE_DIR"
+
+  info "Buscando la última build de Wine para macOS"
+  local url
+  url=$(curl -fsSL "$WINE_RELEASES_API" \
+        | grep -Eo '"browser_download_url": *"[^"]+"' \
+        | grep -Eo 'https://[^"]+' \
+        | grep -E "$WINE_ASSET_PATTERN" | head -n1) || true
+  [[ -n "${url:-}" ]] || die "No encontré un archivo que coincida con '$WINE_ASSET_PATTERN' en $WINE_RELEASES_API"
+
+  local file="$OPENOVER_CACHE/$(basename "$url")"
+  if [[ ! -f "$file" ]]; then
+    info "Descargando $(basename "$url")"
+    curl -fL --progress-bar "$url" -o "$file.part" && mv "$file.part" "$file"
+  fi
+
+  info "Descomprimiendo en $OPENOVER_WINE_DIR"
+  rm -rf "${OPENOVER_WINE_DIR:?}"/*
+  tar -xJf "$file" -C "$OPENOVER_WINE_DIR"
+  # Quita la cuarentena de Gatekeeper para que macOS no bloquee los binarios descargados.
+  xattr -dr com.apple.quarantine "$OPENOVER_WINE_DIR" 2>/dev/null || true
+
+  wine_bin >/dev/null || die "Descomprimí la build pero no encuentro el binario de wine"
+  ok "Wine instalado: $(run_wine --version 2>/dev/null || echo '?')"
+}
+
+cmd_create_prefix() {
+  info "Creando prefijo en $OPENOVER_PREFIX"
+  mkdir -p "$OPENOVER_PREFIX"
+  run_wine wineboot --init >"$OPENOVER_LOGS/wineboot.log" 2>&1
+  # Windows 10 es lo que Steam y CS2 esperan.
+  run_wine reg add 'HKCU\Software\Wine' /v Version /d win10 /f >/dev/null 2>&1 || true
+  ok "Prefijo listo"
+}
+
+cmd_install_steam() {
+  [[ -d "$OPENOVER_PREFIX/drive_c" ]] || cmd_create_prefix
+  mkdir -p "$OPENOVER_CACHE"
+  local setup="$OPENOVER_CACHE/SteamSetup.exe"
+  [[ -f "$setup" ]] || { info "Descargando el instalador de Steam"; curl -fL --progress-bar "$STEAM_SETUP_URL" -o "$setup"; }
+  info "Instalando Steam (modo silencioso)"
+  run_wine "$setup" /S >"$OPENOVER_LOGS/steam-install.log" 2>&1 || true
+  [[ -f "$(steam_exe)" ]] && ok "Steam instalado" || die "No se instaló Steam; revisa $OPENOVER_LOGS/steam-install.log"
+}
+
+steam_exe() { printf '%s\n' "$OPENOVER_PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"; }
+
+cmd_steam() {
+  [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
+  info "Abriendo Steam (inicia sesión y descarga CS2 desde la biblioteca)"
+  run_wine "$(steam_exe)" -cef-disable-gpu-compositing "$@" >"$OPENOVER_LOGS/steam.log" 2>&1 &
+  disown
+}
+
+cmd_cs2() {
+  [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
+  local args="${OPENOVER_CS2_ARGS:-$CS2_DEFAULT_ARGS}"
+  info "Lanzando CS2 (appid $CS2_APPID) con: $args"
+  # shellcheck disable=SC2086  # las opciones se separan a propósito
+  run_wine "$(steam_exe)" -applaunch "$CS2_APPID" $args "$@" >"$OPENOVER_LOGS/cs2.log" 2>&1 &
+  disown
+  ok "Log en $OPENOVER_LOGS/cs2.log"
+}
+
+cmd_setup() {
+  cmd_doctor || die "Arregla los problemas de arriba antes de seguir"
+  wine_bin >/dev/null || cmd_install_wine
+  [[ -d "$OPENOVER_PREFIX/drive_c" ]] || cmd_create_prefix
+  [[ -f "$(steam_exe)" ]] || cmd_install_steam
+  ok "Todo listo. Siguiente paso: openover steam (inicia sesión e instala CS2), luego openover cs2"
+}
+
+cmd_help() {
+  cat <<EOF
+OpenOver $OPENOVER_VERSION - CS2 en macOS con Apple Silicon
+
+Uso: openover <comando>
+
+  doctor          Revisa macOS, chip, RAM, Rosetta, espacio y lo que ya está instalado
+  setup           Hace todo: instala Wine, crea el prefijo e instala Steam
+  install-wine    Descarga e instala la build de Wine para macOS
+  create-prefix   Crea el prefijo de Windows dedicado a CS2
+  install-steam   Instala Steam dentro del prefijo
+  steam           Abre Steam (para iniciar sesión e instalar CS2)
+  cs2             Lanza Counter-Strike 2
+  wine <args>     Ejecuta wine con el entorno de OpenOver (para depurar)
+
+Variables útiles:
+  OPENOVER_CS2_ARGS   Opciones de lanzamiento de CS2 (por defecto: "$CS2_DEFAULT_ARGS")
+  MTL_HUD_ENABLED=1   Muestra el HUD de Metal con FPS y uso de GPU
+  WINEMSYNC/WINEESYNC Pon 0 para desactivarlos si dan problemas
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    doctor)        cmd_doctor "$@" ;;
+    setup)         cmd_setup "$@" ;;
+    install-wine)  cmd_install_wine "$@" ;;
+    create-prefix) cmd_create_prefix "$@" ;;
+    install-steam) cmd_install_steam "$@" ;;
+    steam)         cmd_steam "$@" ;;
+    cs2)           cmd_cs2 "$@" ;;
+    wine)          run_wine "$@" ;;
+    version|--version) echo "$OPENOVER_VERSION" ;;
+    help|-h|--help) cmd_help ;;
+    *) cmd_help; exit 1 ;;
+  esac
+}
+
+main "$@"
