@@ -192,6 +192,15 @@ cmd_cs2() {
   ok "Log en $OPENOVER_LOGS/cs2.log"
 }
 
+cmd_kill() {
+  # wineserver no es un programa de Windows: hay que llamarlo directamente, no a través de wine.
+  local wine
+  wine="$(wine_bin)" || die "Wine no está instalado"
+  wine_env
+  "$(dirname "$wine")/wineserver" -k || true
+  ok "Procesos de Wine del prefijo de CS2 cerrados"
+}
+
 cmd_setup() {
   cmd_doctor || die "Arregla los problemas de arriba antes de seguir"
   wine_bin >/dev/null || cmd_install_wine
@@ -213,6 +222,7 @@ Uso: openover <comando>
   install-steam   Instala Steam dentro del prefijo
   steam           Abre Steam (para iniciar sesión e instalar CS2)
   cs2             Lanza Counter-Strike 2
+  kill            Cierra Steam, CS2 y todos los procesos de Wine del prefijo
   wine <args>     Ejecuta wine con el entorno de OpenOver (para depurar)
 
 Variables útiles:
@@ -233,6 +243,7 @@ main() {
     install-steam) cmd_install_steam "$@" ;;
     steam)         cmd_steam "$@" ;;
     cs2)           cmd_cs2 "$@" ;;
+    kill)          cmd_kill "$@" ;;
     wine)          run_wine "$@" ;;
     version|--version) echo "$OPENOVER_VERSION" ;;
     help|-h|--help) cmd_help ;;
