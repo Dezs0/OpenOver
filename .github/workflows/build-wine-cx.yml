@@ -1,0 +1,120 @@
+# Compila la Wine de código abierto de CrossOver (CodeWeavers) para macOS y la publica como release.
+#
+# Por qué: la wine-staging/devel normal no dibuja la ventana del navegador interno de Steam en macOS
+# (sale negra). CrossOver sí lo hace gracias a sus parches, que CodeWeavers publica como código fuente
+# pero no como build lista. Además, esta Wine es la que necesita DXMT (DirectX 11 -> Metal).
+#
+# Se ejecuta a mano desde la pestaña Actions (workflow_dispatch).
+
+name: Compilar Wine de CrossOver
+
+on:
+  workflow_dispatch:
+    inputs:
+      crossover_version:
+        description: "Versión de CrossOver (p. ej. 25.1.1). Vacío = la más reciente publicada"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Wine para macOS se compila como x86_64 (corre en Apple Silicon con Rosetta 2).
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    env:
+      SOURCES_INDEX: https://media.codeweavers.com/pub/crossover/source/
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Elegir versión
+        id: ver
+        run: |
+          set -euo pipefail
+          v="${{ inputs.crossover_version }}"
+          if [[ -z "$v" ]]; then
+            v=$(curl -fsSL "$SOURCES_INDEX" \
+                | grep -Eo 'crossover-sources-[0-9]+(\.[0-9]+)*\.tar\.gz' \
+                | sed -E 's/crossover-sources-(.*)\.tar\.gz/\1/' \
+                | sort -uV | tail -n1)
+          fi
+          [[ -n "$v" ]] || { echo "No encontré ninguna versión en $SOURCES_INDEX"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "CrossOver $v"
+
+      - name: Dependencias de compilación
+        run: |
+          brew update >/dev/null
+          brew install bison flex mingw-w64 pkg-config freetype gnutls molten-vk sdl2 gettext
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+
+      - name: Descargar código fuente
+        run: |
+          set -euo pipefail
+          v="${{ steps.ver.outputs.version }}"
+          curl -fL --retry 3 "$SOURCES_INDEX/crossover-sources-$v.tar.gz" -o sources.tar.gz
+          mkdir src && tar -xzf sources.tar.gz -C src
+          winedir=$(dirname "$(find src -maxdepth 3 -name configure -path '*wine*' | head -n1)")
+          [[ -d "$winedir" ]] || { echo "No encontré el directorio de Wine en el tarball"; find src -maxdepth 2; exit 1; }
+          echo "WINE_SRC=$PWD/$winedir" >> "$GITHUB_ENV"
+          echo "Wine en $winedir"
+
+      - name: Configurar
+        run: |
+          set -euo pipefail
+          mkdir build && cd build
+          export CC=clang CXX=clang++
+          export CPPFLAGS="-I$(brew --prefix)/include"
+          export LDFLAGS="-L$(brew --prefix)/lib"
+          "$WINE_SRC/configure" \
+            --prefix="$PWD/../dist/openover-wine-cx" \
+            --enable-archs=i386,x86_64 \
+            --disable-tests \
+            --without-x --without-alsa --without-capi --without-dbus --without-oss \
+            --without-pulse --without-udev --without-v4l2 --without-wayland \
+            --with-mingw --with-vulkan --with-freetype --with-gnutls
+
+      - name: Compilar
+        run: make -C build -j"$(sysctl -n hw.ncpu)"
+
+      - name: Instalar y empaquetar librerías
+        run: |
+          set -euo pipefail
+          make -C build install
+          dest="dist/openover-wine-cx"
+          mkdir -p "$dest/lib/deps"
+          # Copia las librerías de Homebrew que Wine carga en tiempo de ejecución y todas sus dependencias.
+          # openover apunta DYLD_FALLBACK_LIBRARY_PATH a lib/deps.
+          queue=()
+          for lib in freetype gnutls molten-vk sdl2; do
+            for f in "$(brew --prefix "$lib")"/lib/*.dylib; do queue+=("$f"); done
+          done
+          seen=" "
+          while ((${#queue[@]})); do
+            f="${queue[0]}"; queue=("${queue[@]:1}")
+            real=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$f")
+            [[ "$seen" == *" $real "* ]] && continue
+            seen+="$real "
+            cp -n "$real" "$dest/lib/deps/" 2>/dev/null || true
+            [[ -L "$f" ]] && cp -an "$f" "$dest/lib/deps/" 2>/dev/null || true
+            while read -r dep; do
+              [[ "$dep" == "$(brew --prefix)"* ]] && queue+=("$dep")
+            done < <(otool -L "$real" | tail -n +2 | awk '{print $1}')
+          done
+          ls "$dest/lib/deps"
+          "$dest/bin/wine" --version || true
+          echo "${{ steps.ver.outputs.version }}" > "$dest/CROSSOVER_VERSION"
+          tar -C dist -cJf "openover-wine-cx-${{ steps.ver.outputs.version }}-osx64.tar.xz" openover-wine-cx
+
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          gh release create "wine-cx-$v" "openover-wine-cx-$v-osx64.tar.xz" \
+            --title "Wine de CrossOver $v para OpenOver" \
+            --notes "Wine compilada desde el código abierto de CrossOver $v (CodeWeavers) para macOS. Corre en Apple Silicon con Rosetta 2." \
+            || gh release upload "wine-cx-$v" "openover-wine-cx-$v-osx64.tar.xz" --clobber
