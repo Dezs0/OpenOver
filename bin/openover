@@ -10,15 +10,15 @@ OPENOVER_VERSION="0.1.0-dev"
 
 # --- Rutas (todas se pueden sobrescribir con variables de entorno) ---------------------------
 OPENOVER_HOME="${OPENOVER_HOME:-$HOME/Library/Application Support/OpenOver}"
-OPENOVER_WINE_DIR="${OPENOVER_WINE_DIR:-$OPENOVER_HOME/wine}"
 OPENOVER_PREFIX="${OPENOVER_PREFIX:-$OPENOVER_HOME/prefixes/cs2}"
 OPENOVER_CACHE="${OPENOVER_CACHE:-$HOME/Library/Caches/OpenOver}"
 OPENOVER_LOGS="${OPENOVER_LOGS:-$HOME/Library/Logs/OpenOver}"
 
 # Qué Wine usar:
-#   cx      = Wine de código abierto de CrossOver, compilada por nuestro workflow (recomendada:
-#             es la única que dibuja bien la ventana de Steam y la que necesita DXMT).
-#   staging = wine-staging de Gcenx (la ventana de Steam sale negra en macOS).
+#   cx      = Wine de código abierto de CrossOver, compilada por nuestro workflow (por defecto).
+#             Probado en MacBook Air M5: junto con el wrapper de steamwebhelper, la ventana de
+#             Steam se dibuja bien. Es además la que necesita DXMT.
+#   staging = wine-staging de Gcenx (la ventana de Steam sale negra en macOS, con o sin wrapper).
 OPENOVER_WINE="${OPENOVER_WINE:-cx}"
 case "$OPENOVER_WINE" in
   cx)
@@ -29,6 +29,8 @@ case "$OPENOVER_WINE" in
     _pat='wine-staging-.*-osx64\.tar\.xz' ;;
   *) echo "OPENOVER_WINE no válido: '$OPENOVER_WINE' (usa cx o staging)" >&2; exit 1 ;;
 esac
+# Cada Wine en su carpeta (wine-cx, wine-staging), así se puede cambiar de una a otra sin reinstalar.
+OPENOVER_WINE_DIR="${OPENOVER_WINE_DIR:-$OPENOVER_HOME/wine-$OPENOVER_WINE}"
 WINE_RELEASES_API="${WINE_RELEASES_API:-$_api}"
 WINE_ASSET_PATTERN="${WINE_ASSET_PATTERN:-$_pat}"
 

@@ -4,7 +4,7 @@ Alternativa de código abierto a CrossOver, enfocada en un solo objetivo: **juga
 
 OpenOver no reescribe Wine. Lo empaqueta y lo configura solo para CS2, con ajustes probados que una herramienta general como CrossOver no puede aplicar por defecto.
 
-> Estado: **hito 1 en desarrollo** (herramienta de terminal). Todavía no es para usuarios finales.
+> Estado: **hito 1 casi listo** (herramienta de terminal). Steam ya funciona en un MacBook Air M5; falta probar CS2. Todavía no es para usuarios finales.
 
 ## Cómo funciona
 
@@ -26,10 +26,20 @@ Más detalle en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) y la hoja de ruta e
 git clone https://github.com/Dezs0/openover.git
 cd openover
 ./bin/openover doctor     # revisa tu Mac
-./bin/openover setup      # instala Wine, crea el prefijo e instala Steam
+./bin/openover setup      # instala la Wine de CrossOver, crea el prefijo e instala Steam
 ./bin/openover steam      # inicia sesión e instala CS2
-./bin/openover cs2        # juega
+./bin/openover cs2        # juega (gráficos por Vulkan → MoltenVK)
+
+# Opcional, más rápido según pruebas públicas: DirectX 11 → Metal con DXMT
+./bin/openover install-dxmt
+OPENOVER_RENDERER=dxmt ./bin/openover cs2
+OPENOVER_RENDERER=dxmt OPENOVER_METALFX=1 ./bin/openover cs2   # + escalado MetalFX
 ```
+
+### Qué hace distinto a una Wine normal
+
+- Usa una **Wine compilada desde el código abierto de CrossOver** (en GitHub Actions, ver releases), no la Wine normal.
+- **Arregla la ventana negra de Steam**: `steam.exe` no pasa opciones al navegador interno de Steam, así que OpenOver pone un pequeño programa ([`wrapper/`](wrapper/)) delante de `steamwebhelper.exe` que lo arranca con `--disable-gpu --single-process`.
 
 Todo se guarda en `~/Library/Application Support/OpenOver`. Para desinstalar, borra esa carpeta.
 
