@@ -26,6 +26,12 @@ CS2_APPID=730
 # Opciones de lanzamiento por defecto para CS2. Se pueden cambiar con OPENOVER_CS2_ARGS.
 CS2_DEFAULT_ARGS="-fullscreen +fps_max 0"
 
+# Ruta gráfica para CS2:
+#   vulkan  = CS2 usa su renderizador Vulkan -> winevulkan -> MoltenVK -> Metal (por defecto).
+#             Evita wined3d, que traduce DirectX a OpenGL y es la ruta más lenta en macOS.
+#   wined3d = DirectX 11 -> OpenGL (la de Wine por defecto; solo para comparar).
+OPENOVER_RENDERER="${OPENOVER_RENDERER:-vulkan}"
+
 # --- Utilidades ----------------------------------------------------------------------------
 c_ok=$'\033[32m'; c_warn=$'\033[33m'; c_err=$'\033[31m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
 info() { printf '%s==>%s %s\n' "$c_dim" "$c_off" "$*"; }
@@ -150,7 +156,22 @@ cmd_install_steam() {
   [[ -f "$(steam_exe)" ]] && ok "Steam instalado" || die "No se instaló Steam; revisa $OPENOVER_LOGS/steam-install.log"
 }
 
-steam_exe() { printf '%s\n' "$OPENOVER_PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"; }
+steam_exe() {
+  # El instalador crea "Steam.exe"; buscamos ambas variantes por si el disco distingue mayúsculas.
+  local dir="$OPENOVER_PREFIX/drive_c/Program Files (x86)/Steam" name
+  for name in Steam.exe steam.exe; do
+    [[ -f "$dir/$name" ]] && { printf '%s\n' "$dir/$name"; return 0; }
+  done
+  printf '%s\n' "$dir/Steam.exe"
+}
+
+renderer_args() {
+  case "$OPENOVER_RENDERER" in
+    vulkan)  printf '%s' "-vulkan" ;;
+    wined3d) printf '%s' "" ;;
+    *) die "OPENOVER_RENDERER no válido: '$OPENOVER_RENDERER' (usa vulkan o wined3d)" ;;
+  esac
+}
 
 cmd_steam() {
   [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
@@ -161,8 +182,10 @@ cmd_steam() {
 
 cmd_cs2() {
   [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
-  local args="${OPENOVER_CS2_ARGS:-$CS2_DEFAULT_ARGS}"
-  info "Lanzando CS2 (appid $CS2_APPID) con: $args"
+  local rargs args
+  rargs="$(renderer_args)" || exit 1
+  args="${OPENOVER_CS2_ARGS:-$CS2_DEFAULT_ARGS} $rargs"
+  info "Lanzando CS2 (appid $CS2_APPID, gráficos: $OPENOVER_RENDERER) con: $args"
   # shellcheck disable=SC2086  # las opciones se separan a propósito
   run_wine "$(steam_exe)" -applaunch "$CS2_APPID" $args "$@" >"$OPENOVER_LOGS/cs2.log" 2>&1 &
   disown
@@ -194,6 +217,7 @@ Uso: openover <comando>
 
 Variables útiles:
   OPENOVER_CS2_ARGS   Opciones de lanzamiento de CS2 (por defecto: "$CS2_DEFAULT_ARGS")
+  OPENOVER_RENDERER   Ruta gráfica: vulkan (por defecto, vía MoltenVK) o wined3d (para comparar)
   MTL_HUD_ENABLED=1   Muestra el HUD de Metal con FPS y uso de GPU
   WINEMSYNC/WINEESYNC Pon 0 para desactivarlos si dan problemas
 EOF
