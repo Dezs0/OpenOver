@@ -118,5 +118,5 @@ jobs:
           v="${{ steps.ver.outputs.version }}"
           gh release create "wine-cx-$v" "openover-wine-cx-$v-osx64.tar.xz" \
             --title "Wine de CrossOver $v para OpenOver" \
-            --notes "Wine compilada desde el código abierto de CrossOver $v (CodeWeavers) para macOS. Corre en Apple Silicon con Rosetta 2." \
+            --notes "Wine compilada desde el código abierto de CrossOver $v (CodeWeavers) para macOS. Corre en Apple Silicon con Rosetta 2. Código fuente (LGPL, sin modificar): ${SOURCES_INDEX}crossover-sources-$v.tar.gz. Incluye en lib/deps librerías de Homebrew (freetype, gnutls, MoltenVK, SDL2 y sus dependencias), cada una con su licencia." \
             || gh release upload "wine-cx-$v" "openover-wine-cx-$v-osx64.tar.xz" --clobber
