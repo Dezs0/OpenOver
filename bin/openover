@@ -41,8 +41,16 @@ CS2_DEFAULT_ARGS="-fullscreen +fps_max 0"
 # Ruta gráfica para CS2:
 #   vulkan  = CS2 usa su renderizador Vulkan -> winevulkan -> MoltenVK -> Metal (por defecto).
 #             Evita wined3d, que traduce DirectX a OpenGL y es la ruta más lenta en macOS.
+#   dxmt    = DirectX 11 -> Metal directo con DXMT (openover install-dxmt). Requiere la Wine de
+#             CrossOver. Es la ruta más rápida según las pruebas públicas en Apple Silicon.
 #   wined3d = DirectX 11 -> OpenGL (la de Wine por defecto; solo para comparar).
 OPENOVER_RENDERER="${OPENOVER_RENDERER:-vulkan}"
+# 1 = MetalFX: DXMT renderiza a menos resolución y Metal la escala (más FPS en un MacBook Air).
+OPENOVER_METALFX="${OPENOVER_METALFX:-0}"
+
+DXMT_RELEASES_API="${DXMT_RELEASES_API:-https://api.github.com/repos/Dezs0/openover/releases}"
+DXMT_DLLS=(d3d11 dxgi d3d10core winemetal)
+BACKUP_SUFFIX=".openover-orig"
 
 # --- Utilidades ----------------------------------------------------------------------------
 c_ok=$'\033[32m'; c_warn=$'\033[33m'; c_err=$'\033[31m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
@@ -70,6 +78,7 @@ wine_env() {
   export WINEESYNC="${WINEESYNC:-1}"        # sincronización rápida (si la build la soporta)
   export WINEMSYNC="${WINEMSYNC:-1}"        # sincronización con primitivas de Mach (macOS)
   export MTL_HUD_ENABLED="${MTL_HUD_ENABLED:-0}"  # 1 = muestra el HUD de Metal con FPS
+  [[ "$OPENOVER_METALFX" == 1 ]] && export DXMT_METALFX_SPATIAL_SWAPCHAIN=1
   # Librerías empaquetadas con nuestra Wine de CrossOver (freetype, gnutls, MoltenVK...).
   local deps
   deps="$(dirname "$(wine_bin)")/../lib/deps"
@@ -166,6 +175,75 @@ cmd_install_wine() {
   ok "Wine instalado: $(run_wine --version 2>/dev/null || echo '?')"
 }
 
+wine_lib_dir() {
+  local wine
+  wine="$(wine_bin)" || die "Wine no está instalado. Ejecuta: openover install-wine"
+  (cd "$(dirname "$wine")/../lib/wine" 2>/dev/null && pwd) || die "No encuentro lib/wine junto a $wine"
+}
+
+cmd_install_dxmt() {
+  local lib; lib="$(wine_lib_dir)"
+  [[ -f "$(dirname "$(wine_bin)")/../CROSSOVER_VERSION" ]] \
+    || warn "DXMT necesita la Wine de CrossOver (OPENOVER_WINE=cx); con otra Wine puede no arrancar"
+  [[ -d "$OPENOVER_PREFIX/drive_c" ]] || die "Primero crea el prefijo: openover create-prefix"
+
+  info "Buscando la última build de DXMT"
+  local url
+  url=$(github_curl -fsSL "$DXMT_RELEASES_API" \
+        | grep -Eo '"browser_download_url": *"[^"]+"' | grep -Eo 'https://[^"]+' \
+        | grep -E '/dxmt-[^/]*\.tar\.gz$' | head -n1) || true
+  [[ -n "${url:-}" ]] || die "No encontré ninguna release de DXMT en $DXMT_RELEASES_API"
+
+  mkdir -p "$OPENOVER_CACHE"
+  local file="$OPENOVER_CACHE/$(basename "$url")" tmp
+  [[ -f "$file" ]] || { info "Descargando $(basename "$url")"; curl -fL --progress-bar "$url" -o "$file.part" && mv "$file.part" "$file"; }
+  tmp="$(mktemp -d)"
+  tar -xzf "$file" -C "$tmp"
+  local src; src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+  [[ -f "$src/x86_64-unix/winemetal.so" ]] || die "El paquete de DXMT no tiene la estructura esperada"
+
+  # Copia un archivo guardando el original de Wine una sola vez, para poder deshacerlo.
+  put() {
+    local from="$1" to="$2"
+    if [[ ! -f "$to$BACKUP_SUFFIX" && ! -f "$to$BACKUP_SUFFIX.none" ]]; then
+      if [[ -f "$to" ]]; then cp -p "$to" "$to$BACKUP_SUFFIX"
+      else : > "$to$BACKUP_SUFFIX.none"; fi   # no existía: al desinstalar, se borra
+    fi
+    cp -f "$from" "$to"
+  }
+
+  info "Instalando DXMT en $lib"
+  put "$src/x86_64-unix/winemetal.so" "$lib/x86_64-unix/winemetal.so"
+  local arch dll
+  for arch in x86_64-windows i386-windows; do
+    [[ -d "$lib/$arch" && -d "$src/$arch" ]] || continue
+    for dll in "${DXMT_DLLS[@]}"; do
+      [[ -f "$src/$arch/$dll.dll" ]] && put "$src/$arch/$dll.dll" "$lib/$arch/$dll.dll"
+    done
+  done
+  # winemetal.dll también tiene que estar dentro del prefijo.
+  put "$src/x86_64-windows/winemetal.dll" "$OPENOVER_PREFIX/drive_c/windows/system32/winemetal.dll"
+  [[ -f "$src/i386-windows/winemetal.dll" && -d "$OPENOVER_PREFIX/drive_c/windows/syswow64" ]] \
+    && put "$src/i386-windows/winemetal.dll" "$OPENOVER_PREFIX/drive_c/windows/syswow64/winemetal.dll"
+  # DXMT tiene que cargarse como builtin, no como "native,builtin".
+  run_wine reg delete 'HKCU\Software\Wine\DllOverrides' /v d3d11 /f >/dev/null 2>&1 || true
+  run_wine reg delete 'HKCU\Software\Wine\DllOverrides' /v dxgi /f >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+  ok "DXMT instalado ($(basename "$file")). Lanza CS2 con: OPENOVER_RENDERER=dxmt openover cs2"
+}
+
+cmd_uninstall_dxmt() {
+  local lib f orig n=0; lib="$(wine_lib_dir)"
+  while IFS= read -r -d '' orig; do
+    case "$orig" in
+      *"$BACKUP_SUFFIX.none") f="${orig%"$BACKUP_SUFFIX.none"}"; rm -f "$f" "$orig" ;;
+      *) f="${orig%"$BACKUP_SUFFIX"}"; mv -f "$orig" "$f" ;;
+    esac
+    n=$((n + 1))
+  done < <(find "$lib" "$OPENOVER_PREFIX/drive_c/windows" -maxdepth 2 \( -name "*$BACKUP_SUFFIX" -o -name "*$BACKUP_SUFFIX.none" \) -print0 2>/dev/null)
+  ok "DXMT desinstalado ($n archivos restaurados)"
+}
+
 cmd_create_prefix() {
   info "Creando prefijo en $OPENOVER_PREFIX"
   mkdir -p "$OPENOVER_PREFIX"
@@ -221,8 +299,11 @@ steam_exe() {
 renderer_args() {
   case "$OPENOVER_RENDERER" in
     vulkan)  printf '%s' "-vulkan" ;;
+    dxmt)
+      [[ -f "$(wine_lib_dir)/x86_64-unix/winemetal.so" ]] || die "DXMT no está instalado. Ejecuta: openover install-dxmt"
+      printf '%s' "" ;;   # CS2 usa DirectX 11 por defecto: eso es lo que traduce DXMT
     wined3d) printf '%s' "" ;;
-    *) die "OPENOVER_RENDERER no válido: '$OPENOVER_RENDERER' (usa vulkan o wined3d)" ;;
+    *) die "OPENOVER_RENDERER no válido: '$OPENOVER_RENDERER' (usa vulkan, dxmt o wined3d)" ;;
   esac
 }
 
@@ -275,6 +356,8 @@ Uso: openover <comando>
   doctor          Revisa macOS, chip, RAM, Rosetta, espacio y lo que ya está instalado
   setup           Hace todo: instala Wine, crea el prefijo e instala Steam
   install-wine    Descarga e instala la build de Wine para macOS
+  install-dxmt    Instala DXMT (DirectX 11 -> Metal) en la Wine de OpenOver
+  uninstall-dxmt  Quita DXMT y deja la Wine como estaba
   create-prefix   Crea el prefijo de Windows dedicado a CS2
   install-steam   Instala Steam dentro del prefijo
   steam           Abre Steam (para iniciar sesión e instalar CS2)
@@ -286,7 +369,8 @@ Uso: openover <comando>
 Variables útiles:
   OPENOVER_CS2_ARGS   Opciones de lanzamiento de CS2 (por defecto: "$CS2_DEFAULT_ARGS")
   OPENOVER_WINE       Qué Wine instalar: cx (CrossOver, por defecto) o staging (Gcenx)
-  OPENOVER_RENDERER   Ruta gráfica: vulkan (por defecto, vía MoltenVK) o wined3d (para comparar)
+  OPENOVER_RENDERER   Ruta gráfica: vulkan (por defecto, vía MoltenVK), dxmt (DirectX 11 -> Metal) o wined3d
+  OPENOVER_METALFX=1  Con dxmt: renderiza a menos resolución y escala con MetalFX (más FPS)
   MTL_HUD_ENABLED=1   Muestra el HUD de Metal con FPS y uso de GPU
   WINEMSYNC/WINEESYNC Pon 0 para desactivarlos si dan problemas
 EOF
@@ -298,6 +382,8 @@ main() {
     doctor)        cmd_doctor "$@" ;;
     setup)         cmd_setup "$@" ;;
     install-wine)  cmd_install_wine "$@" ;;
+    install-dxmt)  cmd_install_dxmt "$@" ;;
+    uninstall-dxmt) cmd_uninstall_dxmt "$@" ;;
     create-prefix) cmd_create_prefix "$@" ;;
     install-steam) cmd_install_steam "$@" ;;
     steam)         cmd_steam "$@" ;;

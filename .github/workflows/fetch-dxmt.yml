@@ -37,22 +37,39 @@ jobs:
           echo "DXMT $t"
 
       - name: Descargar artifact
+        id: dl
         run: |
           set -euo pipefail
           t="${{ steps.tag.outputs.tag }}"
-          run=$(gh api "repos/$UPSTREAM/actions/runs?branch=$t&event=push&status=success&per_page=1" \
-                --jq '.workflow_runs[0].id')
-          [[ -n "$run" && "$run" != null ]] || { echo "No hay ejecución correcta de CI para $t"; exit 1; }
-          echo "Run $run"
-          gh run download "$run" -R "$UPSTREAM" -n "dxmt-$t" -D dl
-          ls -l dl
-          tar -tzf "dl/dxmt-$t.tar.gz" | head -50
+          # Los artifacts caducan a los 90 días: si los de la etiqueta ya no existen,
+          # usamos la última ejecución correcta de main.
+          pick() {  # $1 = filtro de ejecuciones
+            local run name
+            for run in $(gh api "repos/$UPSTREAM/actions/runs?$1&status=success&per_page=10" --jq '.workflow_runs[].id'); do
+              name=$(gh api "repos/$UPSTREAM/actions/runs/$run/artifacts" \
+                     --jq '[.artifacts[] | select(.expired == false) | select(.name | startswith("dxmt-"))][0].name // empty')
+              if [[ -n "$name" ]]; then echo "$run $name"; return 0; fi
+            done
+            return 1
+          }
+          found=$(pick "branch=$t&event=push") || found=$(pick "branch=main&event=push") \
+            || { echo "No encontré ningún artifact vigente de DXMT"; exit 1; }
+          read -r run name <<<"$found"
+          sha=$(gh api "repos/$UPSTREAM/actions/runs/$run" --jq .head_sha)
+          echo "Run $run, artifact $name, commit $sha"
+          gh run download "$run" -R "$UPSTREAM" -n "$name" -D dl
+          file=$(ls dl/*.tar.gz | head -n1)
+          ver="${name#dxmt-}"; [[ "$ver" == "$sha" ]] && ver="main-${sha:0:7}"
+          [[ "$file" == "dl/dxmt-$ver.tar.gz" ]] || mv "$file" "dl/dxmt-$ver.tar.gz"
+          tar -tzf "dl/dxmt-$ver.tar.gz" | head -60
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Publicar release
         run: |
           set -euo pipefail
-          t="${{ steps.tag.outputs.tag }}"
+          t="${{ steps.dl.outputs.ver }}"
           gh release create "dxmt-$t" "dl/dxmt-$t.tar.gz" -R "${{ github.repository }}" \
             --title "DXMT $t para OpenOver" \
-            --notes "Copia sin modificar de la build oficial de DXMT $t (https://github.com/$UPSTREAM). Licencia LGPL-2.1. Código fuente: https://github.com/$UPSTREAM/tree/$t" \
+            --notes "Copia sin modificar de la build oficial de DXMT $t (https://github.com/$UPSTREAM). Licencia LGPL-2.1. Código fuente: https://github.com/$UPSTREAM/tree/${{ steps.dl.outputs.sha }}" \
             || gh release upload "dxmt-$t" "dl/dxmt-$t.tar.gz" -R "${{ github.repository }}" --clobber
