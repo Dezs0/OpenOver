@@ -10,7 +10,7 @@
 - [x] Diagnóstico: con wine-staging y wine-devel 11.21 la ventana de Steam sale negra (el navegador interno no se dibuja en macOS). Probado con -cef-disable-gpu, -no-cef-sandbox, -cef-in-process-gpu, -cef-single-process, dwrite desactivado, Windows 7 y escritorio virtual. GPTK 3.0-3 de Gcenx es Wine 7.7 y se cae con el Steam actual
 - [x] Wrapper de `steamwebhelper.exe` que añade `--disable-gpu --single-process` (steam.exe no reenvía esas opciones): `wrapper/` + `openover patch-steam`
 - [x] Compilar la Wine de código abierto de CrossOver 26.3.0 (Wine 11.0) en GitHub Actions y usarla por defecto (`~/Library/Application Support/OpenOver/wine-cx`)
-- [x] **Ventana de Steam arreglada** (MacBook Air M5, 28-11-2026): Wine de CrossOver + wrapper → la pantalla de inicio de sesión se dibuja. Solo Wine de CrossOver sin wrapper: sigue negra. Staging con o sin wrapper: negra
+- [x] **Ventana de Steam arreglada** (MacBook Air M5, 28-11-2026): Wine de CrossOver + wrapper → la pantalla de inicio de sesión se dibuja. Solo Wine de CrossOver sin wrapper: sigue negra. Staging sin wrapper: negra (staging con wrapper, sin probar)
 - [ ] Iniciar sesión en Steam, instalar CS2 y medir FPS
 
 ## Hito 2: gráficos rápidos

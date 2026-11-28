@@ -18,7 +18,7 @@ OPENOVER_LOGS="${OPENOVER_LOGS:-$HOME/Library/Logs/OpenOver}"
 #   cx      = Wine de código abierto de CrossOver, compilada por nuestro workflow (por defecto).
 #             Probado en MacBook Air M5: junto con el wrapper de steamwebhelper, la ventana de
 #             Steam se dibuja bien. Es además la que necesita DXMT.
-#   staging = wine-staging de Gcenx (la ventana de Steam sale negra en macOS, con o sin wrapper).
+#   staging = wine-staging de Gcenx (sin wrapper, la ventana de Steam sale negra; con wrapper no se ha probado).
 OPENOVER_WINE="${OPENOVER_WINE:-cx}"
 case "$OPENOVER_WINE" in
   cx)
@@ -213,7 +213,9 @@ cmd_install_dxmt() {
       if [[ -f "$to" ]]; then cp -p "$to" "$to$BACKUP_SUFFIX"
       else : > "$to$BACKUP_SUFFIX.none"; fi   # no existía: al desinstalar, se borra
     fi
-    cp -f "$from" "$to"
+    # Copia a un temporal y renombra: si Wine/Steam tiene el archivo abierto, sigue usando el viejo
+    # (sobrescribirlo en el sitio puede tumbar procesos que lo tienen mapeado, como dxgi.dll).
+    cp -f "$from" "$to.openover-tmp" && mv -f "$to.openover-tmp" "$to"
   }
 
   info "Instalando DXMT en $lib"
@@ -285,7 +287,7 @@ cmd_patch_steam() {
       mv -f "$target" "$real"
     fi
     [[ -f "$real" ]] || { warn "Falta $real; omito $dir"; continue; }
-    cp -f "$WRAPPER_EXE" "$target"
+    cp -f "$WRAPPER_EXE" "$target.openover-tmp" && mv -f "$target.openover-tmp" "$target"
     n=$((n + 1))
   done < <(find "$root" -maxdepth 1 -type d -name 'cef.win*' -print0)
   ok "Wrapper de steamwebhelper instalado en $n carpeta(s)"
