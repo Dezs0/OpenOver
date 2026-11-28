@@ -185,6 +185,30 @@ cmd_install_steam() {
   [[ -f "$(steam_exe)" ]] && ok "Steam instalado" || die "No se instaló Steam; revisa $OPENOVER_LOGS/steam-install.log"
 }
 
+OPENOVER_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WRAPPER_EXE="$OPENOVER_REPO/wrapper/steamwebhelper.exe"
+WRAPPER_MAX_BYTES=500000   # el steamwebhelper real de Valve pesa varios MB; el nuestro, ~16 KB
+
+cmd_patch_steam() {
+  # Sustituye steamwebhelper.exe por nuestro wrapper (ver wrapper/steamwebhelper-wrapper.c).
+  [[ -f "$WRAPPER_EXE" ]] || die "No encuentro $WRAPPER_EXE"
+  local root="$OPENOVER_PREFIX/drive_c/Program Files (x86)/Steam/bin/cef" dir n=0 target real size
+  [[ -d "$root" ]] || { warn "Steam aún no descargó su navegador interno; ábrelo una vez y vuelve a intentar"; return 0; }
+  while IFS= read -r -d '' dir; do
+    target="$dir/steamwebhelper.exe"; real="$dir/steamwebhelper_real.exe"
+    [[ -f "$target" ]] || continue
+    size=$(stat -f%z "$target" 2>/dev/null || stat -c%s "$target")
+    if (( size > WRAPPER_MAX_BYTES )); then
+      # Es el de Valve (primera vez, o Steam lo restauró al actualizarse).
+      mv -f "$target" "$real"
+    fi
+    [[ -f "$real" ]] || { warn "Falta $real; omito $dir"; continue; }
+    cp -f "$WRAPPER_EXE" "$target"
+    n=$((n + 1))
+  done < <(find "$root" -maxdepth 1 -type d -name 'cef.win*' -print0)
+  ok "Wrapper de steamwebhelper instalado en $n carpeta(s)"
+}
+
 steam_exe() {
   # El instalador crea "Steam.exe"; buscamos ambas variantes por si el disco distingue mayúsculas.
   local dir="$OPENOVER_PREFIX/drive_c/Program Files (x86)/Steam" name
@@ -204,9 +228,11 @@ renderer_args() {
 
 cmd_steam() {
   [[ -f "$(steam_exe)" ]] || die "Steam no está instalado. Ejecuta: openover install-steam"
+  cmd_patch_steam
   info "Abriendo Steam (inicia sesión y descarga CS2 desde la biblioteca)"
-  # -cef-disable-gpu evita que el proceso de gráficos de Steam se caiga ("GLES 3.0 > max 2.0").
-  run_wine "$(steam_exe)" -cef-disable-gpu -cef-disable-gpu-compositing -no-cef-sandbox "$@" >"$OPENOVER_LOGS/steam.log" 2>&1 &
+  # -noverifyfiles: que Steam no restaure su steamwebhelper.exe y quite nuestro wrapper.
+  # -cef-disable-gpu: evita que el proceso de gráficos de Steam se caiga ("GLES 3.0 > max 2.0").
+  run_wine "$(steam_exe)" -noverifyfiles -cef-disable-gpu -cef-disable-gpu-compositing -no-cef-sandbox "$@" >"$OPENOVER_LOGS/steam.log" 2>&1 &
   disown
 }
 
@@ -216,8 +242,9 @@ cmd_cs2() {
   rargs="$(renderer_args)" || exit 1
   args="${OPENOVER_CS2_ARGS:-$CS2_DEFAULT_ARGS} $rargs"
   info "Lanzando CS2 (appid $CS2_APPID, gráficos: $OPENOVER_RENDERER) con: $args"
+  cmd_patch_steam
   # shellcheck disable=SC2086  # las opciones se separan a propósito
-  run_wine "$(steam_exe)" -applaunch "$CS2_APPID" $args "$@" >"$OPENOVER_LOGS/cs2.log" 2>&1 &
+  run_wine "$(steam_exe)" -noverifyfiles -applaunch "$CS2_APPID" $args "$@" >"$OPENOVER_LOGS/cs2.log" 2>&1 &
   disown
   ok "Log en $OPENOVER_LOGS/cs2.log"
 }
@@ -252,6 +279,7 @@ Uso: openover <comando>
   install-steam   Instala Steam dentro del prefijo
   steam           Abre Steam (para iniciar sesión e instalar CS2)
   cs2             Lanza Counter-Strike 2
+  patch-steam     Instala el arreglo de la ventana negra de Steam (se hace solo al abrir Steam)
   kill            Cierra Steam, CS2 y todos los procesos de Wine del prefijo
   wine <args>     Ejecuta wine con el entorno de OpenOver (para depurar)
 
@@ -275,6 +303,7 @@ main() {
     steam)         cmd_steam "$@" ;;
     cs2)           cmd_cs2 "$@" ;;
     kill)          cmd_kill "$@" ;;
+    patch-steam)   cmd_patch_steam "$@" ;;
     wine)          run_wine "$@" ;;
     version|--version) echo "$OPENOVER_VERSION" ;;
     help|-h|--help) cmd_help ;;
