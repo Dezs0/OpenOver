@@ -160,6 +160,8 @@ cmd_install_wine() {
   [[ -n "${url:-}" ]] || die "No encontré un archivo que coincida con '$WINE_ASSET_PATTERN' en $WINE_RELEASES_API. Si es la Wine de CrossOver, quizá falta compilarla en GitHub Actions; mientras tanto usa OPENOVER_WINE=staging"
 
   local file="$OPENOVER_CACHE/$(basename "$url")"
+  # --fresh: vuelve a descargar aunque haya una copia en caché (p. ej. si la release se reempaquetó).
+  [[ "${1:-}" == "--fresh" ]] && rm -f "$file"
   if [[ ! -f "$file" ]]; then
     info "Descargando $(basename "$url")"
     curl -fL --progress-bar "$url" -o "$file.part" && mv "$file.part" "$file"
@@ -355,7 +357,7 @@ Uso: openover <comando>
 
   doctor          Revisa macOS, chip, RAM, Rosetta, espacio y lo que ya está instalado
   setup           Hace todo: instala Wine, crea el prefijo e instala Steam
-  install-wine    Descarga e instala la build de Wine para macOS
+  install-wine    Descarga e instala la build de Wine para macOS (--fresh: sin usar la caché)
   install-dxmt    Instala DXMT (DirectX 11 -> Metal) en la Wine de OpenOver
   uninstall-dxmt  Quita DXMT y deja la Wine como estaba
   create-prefix   Crea el prefijo de Windows dedicado a CS2

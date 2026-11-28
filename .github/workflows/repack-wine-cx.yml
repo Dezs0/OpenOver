@@ -1,0 +1,51 @@
+# Vuelve a empaquetar las librerías de una Wine de CrossOver ya publicada, sin recompilar Wine.
+# Sirve cuando cambia scripts/bundle-deps.sh (p. ej. faltaba libbrotlicommon y FreeType no cargaba).
+
+name: Reempaquetar Wine de CrossOver
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión ya publicada (p. ej. 26.3.0)"
+        required: true
+        default: "26.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  repack:
+    runs-on: macos-15-intel
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Librerías de Homebrew
+        run: brew install freetype gnutls molten-vk sdl2
+
+      - name: Descargar la build publicada
+        run: |
+          set -euo pipefail
+          v="${{ inputs.version }}"
+          gh release download "wine-cx-$v" -R "${{ github.repository }}" -p "openover-wine-cx-$v-osx64.tar.xz"
+          mkdir dist && tar -xJf "openover-wine-cx-$v-osx64.tar.xz" -C dist
+          rm -rf dist/openover-wine-cx/lib/deps
+
+      - name: Empaquetar librerías
+        run: |
+          set -euo pipefail
+          scripts/bundle-deps.sh dist/openover-wine-cx
+          DYLD_FALLBACK_LIBRARY_PATH="$PWD/dist/openover-wine-cx/lib/deps" \
+            python3 -c 'import ctypes; ctypes.CDLL("libfreetype.6.dylib"); ctypes.CDLL("libgnutls.30.dylib"); ctypes.CDLL("libMoltenVK.dylib"); print("freetype, gnutls y MoltenVK cargan")'
+          dist/openover-wine-cx/bin/wine --version || true
+
+      - name: Subir
+        run: |
+          set -euo pipefail
+          v="${{ inputs.version }}"
+          tar -C dist -cJf "openover-wine-cx-$v-osx64.tar.xz" openover-wine-cx
+          gh release upload "wine-cx-$v" "openover-wine-cx-$v-osx64.tar.xz" -R "${{ github.repository }}" --clobber

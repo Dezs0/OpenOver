@@ -87,26 +87,7 @@ jobs:
           set -euo pipefail
           make -C build install
           dest="dist/openover-wine-cx"
-          mkdir -p "$dest/lib/deps"
-          # Copia las librerías de Homebrew que Wine carga en tiempo de ejecución y todas sus dependencias.
-          # openover apunta DYLD_FALLBACK_LIBRARY_PATH a lib/deps.
-          queue=()
-          for lib in freetype gnutls molten-vk sdl2; do
-            for f in "$(brew --prefix "$lib")"/lib/*.dylib; do queue+=("$f"); done
-          done
-          seen=" "
-          while ((${#queue[@]})); do
-            f="${queue[0]}"; queue=("${queue[@]:1}")
-            real=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$f")
-            [[ "$seen" == *" $real "* ]] && continue
-            seen+="$real "
-            cp -n "$real" "$dest/lib/deps/" 2>/dev/null || true
-            [[ -L "$f" ]] && cp -an "$f" "$dest/lib/deps/" 2>/dev/null || true
-            while read -r dep; do
-              [[ "$dep" == "$(brew --prefix)"* ]] && queue+=("$dep")
-            done < <(otool -L "$real" | tail -n +2 | awk '{print $1}')
-          done
-          ls "$dest/lib/deps"
+          scripts/bundle-deps.sh "$dest"
           "$dest/bin/wine" --version || true
           echo "${{ steps.ver.outputs.version }}" > "$dest/CROSSOVER_VERSION"
           tar -C dist -cJf "openover-wine-cx-${{ steps.ver.outputs.version }}-osx64.tar.xz" openover-wine-cx
