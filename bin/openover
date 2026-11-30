@@ -336,6 +336,30 @@ cmd_cs2() {
   ok "Log en $OPENOVER_LOGS/cs2.log"
 }
 
+CROSSOVER_STEAMAPPS_DEFAULT="$HOME/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps"
+
+cmd_reuse_cs2() {
+  # Usa el CS2 que ya descargó otro Steam (por defecto, el de CrossOver) en vez de bajarlo otra vez.
+  # Enlaza la carpeta del juego dentro de nuestro Steam y copia su manifiesto; Steam lo detecta
+  # como instalado y solo verifica/actualiza. Los dos Steam comparten archivos: no los abras a la vez.
+  local src="${1:-$CROSSOVER_STEAMAPPS_DEFAULT}"
+  local game="$src/common/Counter-Strike Global Offensive" manifest="$src/appmanifest_$CS2_APPID.acf"
+  local dst; dst="$(dirname "$(steam_exe)")/steamapps"
+  [[ -d "$game" && -f "$manifest" ]] || die "No encuentro CS2 en $src (pasa la ruta de su carpeta steamapps)"
+  [[ -d "$(dirname "$(steam_exe)")" ]] || die "Steam no está instalado en OpenOver. Ejecuta: openover install-steam"
+  # Nuestro Steam tiene que estar cerrado para que lea el manifiesto nuevo al abrirse.
+  wine_bin >/dev/null 2>&1 && cmd_kill >/dev/null
+  mkdir -p "$dst/common"
+  local link="$dst/common/Counter-Strike Global Offensive"
+  if [[ -e "$link" && ! -L "$link" ]]; then
+    die "Ya hay una copia propia de CS2 en $link; no la toco"
+  fi
+  ln -sfn "$game" "$link"
+  cp -f "$manifest" "$dst/appmanifest_$CS2_APPID.acf"
+  ok "CS2 enlazado desde $game ($(du -sh "$game" 2>/dev/null | cut -f1)). Abre Steam y deja que lo verifique"
+  warn "No abras el Steam de CrossOver y el de OpenOver a la vez: comparten los archivos del juego"
+}
+
 cmd_kill() {
   # wineserver no es un programa de Windows: hay que llamarlo directamente, no a través de wine.
   local wine
@@ -368,6 +392,7 @@ Uso: openover <comando>
   install-steam   Instala Steam dentro del prefijo
   steam           Abre Steam (para iniciar sesión e instalar CS2)
   cs2             Lanza Counter-Strike 2
+  reuse-cs2 [dir] Usa el CS2 ya descargado por otro Steam (por defecto el de CrossOver) sin bajarlo
   patch-steam     Instala el arreglo de la ventana negra de Steam (se hace solo al abrir Steam)
   kill            Cierra Steam, CS2 y todos los procesos de Wine del prefijo
   wine <args>     Ejecuta wine con el entorno de OpenOver (para depurar)
@@ -396,6 +421,7 @@ main() {
     cs2)           cmd_cs2 "$@" ;;
     kill)          cmd_kill "$@" ;;
     patch-steam)   cmd_patch_steam "$@" ;;
+    reuse-cs2)     cmd_reuse_cs2 "$@" ;;
     wine)          run_wine "$@" ;;
     version|--version) echo "$OPENOVER_VERSION" ;;
     help|-h|--help) cmd_help ;;
